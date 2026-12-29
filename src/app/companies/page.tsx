@@ -23,6 +23,8 @@ interface Company {
   companyType: string;
   billingLanguage: string;
   currency: string;
+  contactName: string | null;
+  contactTitle: string | null;
   contactEmail: string | null;
   contactPhone: string | null;
   isActive: boolean;
@@ -36,6 +38,8 @@ type FormData = {
   companyType: "DOMESTIC" | "OVERSEAS";
   billingLanguage: "KO" | "EN";
   currency: string;
+  contactName: string;
+  contactTitle: string;
   contactEmail: string;
   contactPhone: string;
   addressLine1: string;
@@ -52,6 +56,8 @@ const EMPTY_FORM: FormData = {
   companyType: "DOMESTIC",
   billingLanguage: "KO",
   currency: "KRW",
+  contactName: "",
+  contactTitle: "",
   contactEmail: "",
   contactPhone: "",
   addressLine1: "",
@@ -70,6 +76,8 @@ function companyToForm(c: Company): FormData {
     companyType: c.companyType as "DOMESTIC" | "OVERSEAS",
     billingLanguage: c.billingLanguage as "KO" | "EN",
     currency: c.currency,
+    contactName: c.contactName ?? "",
+    contactTitle: c.contactTitle ?? "",
     contactEmail: c.contactEmail ?? "",
     contactPhone: c.contactPhone ?? "",
     addressLine1: addr?.line1 ?? "",
@@ -88,6 +96,8 @@ function buildPayload(form: FormData) {
     companyType: form.companyType,
     billingLanguage: form.billingLanguage,
     currency: form.currency,
+    contactName: form.contactName.trim(),
+    contactTitle: form.contactTitle.trim(),
     contactEmail: form.contactEmail || undefined,
     contactPhone: form.contactPhone || undefined,
     address: form.addressLine1
@@ -275,13 +285,23 @@ export default function CompaniesPage() {
                 <option value="CNY">CNY</option>
               </select>
             </div>
-            <div>
-              <label className="text-xs text-navy-500 block mb-1">담당 이메일</label>
-              <input type="email" className="input w-full" value={form.contactEmail} onChange={(e) => setForm((p) => ({ ...p, contactEmail: e.target.value }))} />
-            </div>
-            <div>
-              <label className="text-xs text-navy-500 block mb-1">담당 전화</label>
-              <input className="input w-full" value={form.contactPhone} onChange={(e) => setForm((p) => ({ ...p, contactPhone: e.target.value }))} />
+            <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="text-xs text-navy-500 block mb-1">담당자 이름</label>
+                <input className="input w-full" maxLength={100} value={form.contactName} onChange={(e) => setForm((p) => ({ ...p, contactName: e.target.value }))} />
+              </div>
+              <div>
+                <label className="text-xs text-navy-500 block mb-1">담당자 직급</label>
+                <input className="input w-full" maxLength={100} value={form.contactTitle} onChange={(e) => setForm((p) => ({ ...p, contactTitle: e.target.value }))} placeholder="예: 과장" />
+              </div>
+              <div>
+                <label className="text-xs text-navy-500 block mb-1">담당 이메일</label>
+                <input type="email" className="input w-full" value={form.contactEmail} onChange={(e) => setForm((p) => ({ ...p, contactEmail: e.target.value }))} />
+              </div>
+              <div>
+                <label className="text-xs text-navy-500 block mb-1">담당 전화</label>
+                <input className="input w-full" value={form.contactPhone} onChange={(e) => setForm((p) => ({ ...p, contactPhone: e.target.value }))} />
+              </div>
             </div>
             <div>
               <label className="text-xs text-navy-500 block mb-1">청구서 주소</label>
@@ -318,7 +338,7 @@ export default function CompaniesPage() {
               <th>구분</th>
               <th>청구언어</th>
               <th>통화</th>
-              <th>담당 연락처</th>
+              <th>담당자</th>
               <th>청구 주소</th>
               <th>상태</th>
               <th></th>
@@ -336,9 +356,14 @@ export default function CompaniesPage() {
                 <td>{c.billingLanguage}</td>
                 <td>{c.currency}</td>
                 <td className="text-xs">
+                  {(c.contactName || c.contactTitle) && (
+                    <div className="font-medium">
+                      {[c.contactName, c.contactTitle].filter(Boolean).join(" ")}
+                    </div>
+                  )}
                   {c.contactEmail && <div>{c.contactEmail}</div>}
                   {c.contactPhone && <div>{c.contactPhone}</div>}
-                  {!c.contactEmail && !c.contactPhone && "-"}
+                  {!c.contactName && !c.contactTitle && !c.contactEmail && !c.contactPhone && "-"}
                 </td>
                 <td className="text-xs max-w-[180px] truncate">
                   {c.addresses[0]?.line1 ?? <span className="text-red-500">주소 없음</span>}

@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useProjectContext } from "@/lib/project-context";
 import { projectHref, projectListPath, isMonthlyPeriod } from "@/lib/use-project-id";
 import { StatusBadge } from "./common";
+import { ProjectRollbackControls } from "./project-rollback";
+import { ProjectCloseControls } from "./project-close";
 
 export function ProjectBanner() {
   const { selectedProject } = useProjectContext();
@@ -26,18 +28,31 @@ export function ProjectBanner() {
   }
 
   return (
-    <div className="mb-4 card bg-navy-50 border-navy-200 flex flex-wrap items-center justify-between gap-3 py-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-xs text-navy-500">
-          {isMonthlyPeriod(selectedProject.period) ? "월별 프로젝트" : "반기 프로젝트"}
-        </span>
-        <span className="font-semibold text-navy-900">{selectedProject.name}</span>
-        <span className="text-sm text-navy-600">{selectedProject.period.label}</span>
-        <StatusBadge status={selectedProject.status} />
+    <div className="mb-4 card bg-navy-50 border-navy-200 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-xs text-navy-500">
+            {isMonthlyPeriod(selectedProject.period) ? "월별 프로젝트" : "반기 프로젝트"}
+          </span>
+          <span className="font-semibold text-navy-900">{selectedProject.name}</span>
+          <span className="text-sm text-navy-600">{selectedProject.period.label}</span>
+          <StatusBadge status={selectedProject.status} />
+        </div>
+        <div className="flex items-center gap-3">
+          <ProjectCloseControls />
+          <Link href={listPath} className="text-xs text-navy-600 hover:underline">
+            프로젝트 변경
+          </Link>
+        </div>
       </div>
-      <Link href={listPath} className="text-xs text-navy-600 hover:underline">
-        프로젝트 변경
-      </Link>
+      {selectedProject.status === "CLOSED" && (
+        <p className="mt-2 text-xs text-amber-800">
+          마감된 프로젝트입니다. 수정하려면 오른쪽 <strong>마감 해제</strong>를 누르세요.
+        </p>
+      )}
+      <div className="mt-2">
+        <ProjectRollbackControls />
+      </div>
     </div>
   );
 }

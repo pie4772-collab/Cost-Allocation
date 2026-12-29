@@ -32,21 +32,61 @@ const BORDER = rgb(0.55, 0.6, 0.68);
 const HEADER_BG = rgb(0.93, 0.95, 0.97);
 const SUMMARY_BG = rgb(0.96, 0.97, 0.98);
 
+const FONT_FILENAME = "NotoSansKR-Regular.otf";
+const FONT_URL =
+  "https://cdn.jsdelivr.net/gh/googlefonts/noto-cjk@main/Sans/SubsetOTF/KR/NotoSansKR-Regular.otf";
+
+function fontCandidatePaths(): string[] {
+  const cwd = process.cwd();
+  const persistentDir = fs.existsSync("/app/user_data")
+    ? "/app/user_data/fonts"
+    : path.join(cwd, ".font-cache");
+  return [
+    path.join(cwd, "public", "fonts", FONT_FILENAME),
+    path.join(cwd, "src", "lib", "pdf", "fonts", FONT_FILENAME),
+    path.join(__dirname, "fonts", FONT_FILENAME),
+    path.join(persistentDir, FONT_FILENAME),
+  ];
+}
+
+async function readKoreanFontBytes(): Promise<Uint8Array> {
+  for (const candidate of fontCandidatePaths()) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return fs.readFileSync(candidate);
+      }
+    } catch {
+      // try the next location
+    }
+  }
+
+  const res = await fetch(FONT_URL);
+  if (!res.ok) {
+    throw new Error(
+      "한글 폰트 파일이 없어 PDF를 만들 수 없습니다. 서버에 Noto Sans KR 폰트를 배치하세요."
+    );
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  const cacheDir = fs.existsSync("/app/user_data")
+    ? "/app/user_data/fonts"
+    : path.join(process.cwd(), "public", "fonts");
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, FONT_FILENAME), bytes);
+  } catch {
+    // cache is best-effort
+  }
+  return bytes;
+}
+
 function formatKRW(value: string): string {
   return Number(value).toLocaleString("ko-KR");
 }
 
 async function loadKoreanFont(pdfDoc: PDFDocument) {
   pdfDoc.registerFontkit(fontkit);
-  const fontPath = path.join(
-    process.cwd(),
-    "public",
-    "fonts",
-    "NotoSansKR-Regular.otf"
-  );
-  const bytes = fs.readFileSync(fontPath);
-  const font = await pdfDoc.embedFont(bytes, { subset: true });
-  return font;
+  const bytes = await readKoreanFontBytes();
+  return pdfDoc.embedFont(bytes, { subset: true });
 }
 
 /**

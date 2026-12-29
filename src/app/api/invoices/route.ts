@@ -26,7 +26,6 @@ export async function GET(request: NextRequest) {
       include: {
         company: true,
         run: { include: { project: { include: { period: true } } } },
-        lines: { orderBy: { lineNumber: "asc" } },
       },
       orderBy: { createdAt: "desc" },
     });
@@ -44,8 +43,8 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
 
     if (body.action === "generate") {
-      const invoices = await generateInvoicesFromRun(body.runId, user.id);
-      return jsonOk(serializeBigInt(invoices), 201);
+      const result = await generateInvoicesFromRun(body.runId, user.id);
+      return jsonOk(serializeBigInt(result), 201);
     }
 
     if (body.action === "confirm_costs") {

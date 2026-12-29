@@ -8,6 +8,16 @@ import { createAuditLog } from "../audit";
 import type { ProjectStatus, RunType } from "@prisma/client";
 import { decimalToNumber } from "../math";
 import { allowsFlexibleRateTotal, requiresExactRateTotal } from "../period-utils";
+import {
+  availableRollbackTargets,
+  describeRollbackEffects,
+  inferStatusFromProgress,
+  statusAfterRollback,
+  workflowStepFromStatus,
+  WORKFLOW_STEPS,
+  type WorkflowStep,
+} from "../project-workflow";
+import { overseasAddressWarning } from "../invoice-generate";
 
 const LOCKED_PROJECT_STATUSES: ProjectStatus[] = ["CLOSED"];
 
@@ -574,8 +584,6 @@ export async function generateInvoicesFromRun(runId: string, userId: string) {
   const run = await prisma.allocationRun.findUniqueOrThrow({
     where: { id: runId },
     include: {
-      summaries: { include: { company: { include: { addresses: true } } } },
-      details: { include: { costAccount: true } },
       project: { include: { period: true } },
       reconciliation: true,
     },
@@ -589,97 +597,121 @@ export async function generateInvoicesFromRun(runId: string, userId: string) {
     throw new Error("대사가 완료되지 않았습니다.");
   }
 
-  const invoices = [];
-
-  for (const summary of run.summaries) {
-    const company = summary.company;
-    const primaryAddress = company.addresses.find(
-      (a) => a.isPrimary && !a.deletedAt
-    );
-
-    if (company.companyType === "OVERSEAS" && !primaryAddress) {
-      throw new Error(
-        `${company.nameKo} 해외법인의 청구 주소가 없습니다.`
-      );
-    }
-
-    const companyDetails = run.details.filter(
-      (d) => d.companyId === company.id
-    );
-
-    const invoiceType =
-      company.companyType === "OVERSEAS" ? "OVERSEAS" : "DOMESTIC";
-
-    const lines = companyDetails.map((d, idx) => ({
-      lineNumber: idx + 1,
-      costAccountId: d.costAccountId,
-      description: d.costAccount.nameKo,
-      amount: d.allocatedAmount,
-    }));
-
-    const subtotal = summary.allocationAmount;
-    const markupAmount = summary.markupAmount;
-    const totalAmount = summary.billingAmount;
-
-    if (subtotal + markupAmount !== totalAmount) {
-      throw new Error(`${company.nameKo} 청구서 금액이 배부 결과와 불일치합니다.`);
-    }
-
-    const lineSum = lines.reduce((s, l) => s + l.amount, 0n);
-    const preRoundDiff = lineSum - subtotal;
-    if (preRoundDiff !== 0n) {
-      // 10원 절사 차이는 별도 라인으로 표시하지 않고 summary 기준 사용
-    }
-
-    const invoice = await prisma.invoice.upsert({
-      where: {
-        runId_companyId: { runId, companyId: company.id },
-      },
-      create: {
-        runId,
-        companyId: company.id,
-        invoiceType,
-        status: "DRAFT",
-        periodLabel: run.project.period.label,
-        subtotal,
-        markupAmount,
-        totalAmount,
-        billingAddress: primaryAddress
-          ? {
-              line1: primaryAddress.line1,
-              line2: primaryAddress.line2,
-              city: primaryAddress.city,
-              country: primaryAddress.country,
-            }
-          : undefined,
-        lines: {
-          create: lines,
-        },
-      },
-      update: {
-        subtotal,
-        markupAmount,
-        totalAmount,
-        lines: {
-          deleteMany: {},
-          create: lines,
-        },
-      },
-      include: { lines: true, company: true },
-    });
-
-    invoices.push(invoice);
-  }
-
-  await createAuditLog({
-    userId,
-    action: "INVOICE_GENERATE",
-    entityType: "AllocationRun",
-    entityId: runId,
-    afterData: { count: invoices.length },
+  const summaries = await prisma.companyAllocationSummary.findMany({
+    where: { runId },
+    include: { company: { include: { addresses: true } } },
+    orderBy: { company: { sortOrder: "asc" } },
+  });
+  const details = await prisma.allocationDetail.findMany({
+    where: { runId },
+    include: { costAccount: true },
   });
 
-  return invoices;
+  if (summaries.length === 0) {
+    throw new Error("배부 결과 법인 요약이 없습니다. 배분을 다시 실행하세요.");
+  }
+
+  const warnings = summaries
+    .map((s) => overseasAddressWarning(s.company))
+    .filter((w): w is string => w != null);
+
+  const invoices = await prisma.$transaction(
+    async (tx) => {
+      const created = [];
+
+      for (const summary of summaries) {
+        const company = summary.company;
+        const primaryAddress = company.addresses.find(
+          (a) => a.isPrimary && !a.deletedAt
+        );
+
+        const companyDetails = details.filter((d) => d.companyId === company.id);
+
+        const invoiceType =
+          company.companyType === "OVERSEAS" ? "OVERSEAS" : "DOMESTIC";
+
+        const lines = companyDetails.map((d, idx) => ({
+          lineNumber: idx + 1,
+          costAccountId: d.costAccountId,
+          description: d.costAccount.nameKo,
+          amount: d.allocatedAmount,
+        }));
+
+        const subtotal = summary.allocationAmount;
+        const markupAmount = summary.markupAmount;
+        const totalAmount = summary.billingAmount;
+
+        if (subtotal + markupAmount !== totalAmount) {
+          throw new Error(
+            `${company.nameKo} 청구서 금액이 배부 결과와 불일치합니다.`
+          );
+        }
+
+        const invoice = await tx.invoice.upsert({
+          where: {
+            runId_companyId: { runId, companyId: company.id },
+          },
+          create: {
+            runId,
+            companyId: company.id,
+            invoiceType,
+            status: "DRAFT",
+            periodLabel: run.project.period.label,
+            subtotal,
+            markupAmount,
+            totalAmount,
+            billingAddress: primaryAddress
+              ? {
+                  line1: primaryAddress.line1,
+                  line2: primaryAddress.line2,
+                  city: primaryAddress.city,
+                  country: primaryAddress.country,
+                }
+              : undefined,
+            lines: {
+              create: lines,
+            },
+          },
+          update: {
+            subtotal,
+            markupAmount,
+            totalAmount,
+            billingAddress: primaryAddress
+              ? {
+                  line1: primaryAddress.line1,
+                  line2: primaryAddress.line2,
+                  city: primaryAddress.city,
+                  country: primaryAddress.country,
+                }
+              : undefined,
+            lines: {
+              deleteMany: {},
+              create: lines,
+            },
+          },
+          include: { company: true },
+        });
+
+        created.push(invoice);
+      }
+
+      await createAuditLog(
+        {
+          userId,
+          action: "INVOICE_GENERATE",
+          entityType: "AllocationRun",
+          entityId: runId,
+          afterData: { count: created.length, warnings },
+        },
+        tx
+      );
+
+      return created;
+    },
+    { timeout: 60_000 }
+  );
+
+  return { invoices, warnings, generated: invoices.length };
 }
 
 export async function issueInvoice(invoiceId: string, userId: string) {
@@ -904,4 +936,231 @@ export async function reopenRateVersion(rateVersionId: string, userId: string) {
 
     return updated;
   });
+}
+
+export async function getProjectRollbackPreview(projectId: string) {
+  const project = await prisma.allocationProject.findUniqueOrThrow({
+    where: { id: projectId },
+  });
+  const currentStep = workflowStepFromStatus(project.status);
+  const runs = await prisma.allocationRun.findMany({
+    where: { projectId },
+    select: { id: true },
+  });
+  const runIds = runs.map((r) => r.id);
+  const [invoices, reconCount] = await Promise.all([
+    runIds.length
+      ? prisma.invoice.findMany({
+          where: { runId: { in: runIds } },
+          select: { id: true, status: true, invoiceNumber: true },
+        })
+      : Promise.resolve([]),
+    runIds.length
+      ? prisma.reconciliationResult.count({ where: { runId: { in: runIds } } })
+      : Promise.resolve(0),
+  ]);
+  const issuedCount = invoices.filter((i) => i.status === "ISSUED").length;
+  const invoiceCount = invoices.length;
+  const targets = availableRollbackTargets(currentStep, {
+    invoiceCount,
+    status: project.status,
+  }).map((step) => {
+    const meta = WORKFLOW_STEPS[step - 1];
+    return {
+      step,
+      label: step === 5 ? "⑤ 청구서 다시 작성" : meta.label,
+      path: meta.path,
+      effects: describeRollbackEffects(step),
+    };
+  });
+
+  return {
+    projectId,
+    currentStatus: project.status,
+    currentStep,
+    closed: project.status === "CLOSED",
+    runCount: runs.length,
+    reconCount,
+    invoiceCount,
+    issuedCount,
+    issuedNumbers: invoices
+      .filter((i) => i.status === "ISSUED")
+      .map((i) => i.invoiceNumber)
+      .filter((n): n is string => Boolean(n)),
+    targets,
+  };
+}
+
+export async function rollbackProjectToStep(
+  projectId: string,
+  userId: string,
+  targetStep: WorkflowStep,
+  options: { allowIssued?: boolean; reason?: string } = {}
+) {
+  const preview = await getProjectRollbackPreview(projectId);
+  if (preview.closed) {
+    throw new Error("마감된 프로젝트는 단계를 되돌릴 수 없습니다.");
+  }
+  if (!preview.targets.some((t) => t.step === targetStep)) {
+    throw new Error("현재 상태에서는 선택한 단계로 되돌릴 수 없습니다.");
+  }
+  if (preview.issuedCount > 0 && !options.allowIssued) {
+    throw new Error(
+      "발행된 청구서가 있습니다. 되돌리려면 발행 청구서 삭제에 동의해 주세요."
+    );
+  }
+
+  const nextStatus = statusAfterRollback(targetStep) as ProjectStatus;
+
+  return prisma.$transaction(async (tx) => {
+    const runs = await tx.allocationRun.findMany({
+      where: { projectId },
+      select: { id: true },
+    });
+    const runIds = runs.map((r) => r.id);
+
+    if (runIds.length > 0 && targetStep <= 5) {
+      await tx.invoiceLine.deleteMany({
+        where: { invoice: { runId: { in: runIds } } },
+      });
+      await tx.invoice.deleteMany({ where: { runId: { in: runIds } } });
+    }
+
+    if (runIds.length > 0 && targetStep <= 4) {
+      await tx.reconciliationResult.deleteMany({
+        where: { runId: { in: runIds } },
+      });
+    }
+
+    if (runIds.length > 0 && targetStep <= 3) {
+      await tx.approvalRequest.deleteMany({
+        where: {
+          entityId: { in: runIds },
+          type: {
+            in: ["ALLOCATION_APPROVAL", "INVOICE_APPROVAL", "INVOICE_ISSUE"],
+          },
+        },
+      });
+      await tx.allocationRun.deleteMany({ where: { id: { in: runIds } } });
+    }
+
+    if (targetStep <= 2) {
+      await tx.allocationRateVersion.updateMany({
+        where: { projectId, status: "APPROVED" },
+        data: { status: "DRAFT", approvedAt: null },
+      });
+    }
+
+    if (targetStep <= 1) {
+      await tx.monthlyCost.updateMany({
+        where: { projectId, status: "CONFIRMED" },
+        data: { status: "DRAFT" },
+      });
+    }
+
+    const project = await tx.allocationProject.update({
+      where: { id: projectId },
+      data: { status: nextStatus },
+      include: { period: true },
+    });
+
+    await createAuditLog(
+      {
+        userId,
+        action: "PROJECT_ROLLBACK",
+        entityType: "AllocationProject",
+        entityId: projectId,
+        reason: options.reason,
+        afterData: {
+          targetStep,
+          fromStatus: preview.currentStatus,
+          toStatus: nextStatus,
+          allowIssued: Boolean(options.allowIssued),
+          deletedRuns: targetStep <= 3 ? runIds : [],
+        },
+      },
+      tx
+    );
+
+    return { project, status: nextStatus, targetStep };
+  });
+}
+
+export async function closeProject(projectId: string, userId: string) {
+  const project = await prisma.allocationProject.findUniqueOrThrow({
+    where: { id: projectId },
+  });
+  if (project.status === "CLOSED") {
+    throw new Error("이미 마감된 프로젝트입니다.");
+  }
+
+  const updated = await prisma.allocationProject.update({
+    where: { id: projectId },
+    data: { status: "CLOSED" },
+    include: { period: true },
+  });
+
+  await createAuditLog({
+    userId,
+    action: "PROJECT_CLOSE",
+    entityType: "AllocationProject",
+    entityId: projectId,
+    beforeData: { status: project.status },
+    afterData: { status: "CLOSED" },
+  });
+
+  return updated;
+}
+
+export async function uncloseProject(projectId: string, userId: string) {
+  const project = await prisma.allocationProject.findUniqueOrThrow({
+    where: { id: projectId },
+  });
+  if (project.status !== "CLOSED") {
+    throw new Error("마감된 프로젝트만 해제할 수 있습니다.");
+  }
+
+  const runs = await prisma.allocationRun.findMany({
+    where: { projectId },
+    select: { id: true, runType: true, status: true },
+  });
+  const runIds = runs.map((r) => r.id);
+  const [reconCount, approvedRateCount, confirmedCostCount] = await Promise.all([
+    runIds.length
+      ? prisma.reconciliationResult.count({ where: { runId: { in: runIds } } })
+      : Promise.resolve(0),
+    prisma.allocationRateVersion.count({
+      where: { projectId, status: "APPROVED" },
+    }),
+    prisma.monthlyCost.count({
+      where: { projectId, status: "CONFIRMED" },
+    }),
+  ]);
+  const finalRunCount = runs.filter(
+    (r) => r.runType === "FINAL" && ["EXECUTED", "APPROVED"].includes(r.status)
+  ).length;
+
+  const nextStatus = inferStatusFromProgress({
+    reconCount,
+    finalRunCount,
+    approvedRateCount,
+    confirmedCostCount,
+  });
+
+  const updated = await prisma.allocationProject.update({
+    where: { id: projectId },
+    data: { status: nextStatus },
+    include: { period: true },
+  });
+
+  await createAuditLog({
+    userId,
+    action: "PROJECT_UNCLOSE",
+    entityType: "AllocationProject",
+    entityId: projectId,
+    beforeData: { status: "CLOSED" },
+    afterData: { status: nextStatus },
+  });
+
+  return updated;
 }

@@ -20,9 +20,16 @@ interface Invoice {
   subtotal: string;
   markupAmount: string;
   totalAmount: string;
-  company: { code: string; nameKo: string; nameEn: string | null };
+  company: {
+    code: string;
+    nameKo: string;
+    nameEn: string | null;
+    contactEmail: string | null;
+  };
   run: { id: string };
-  lines: Array<{ lineNumber: number; description: string; amount: string }>;
+  emailedAt?: string | null;
+  emailedTo?: string | null;
+  lines?: Array<{ lineNumber: number; description: string; amount: string }>;
 }
 
 type ListSortKey =
@@ -106,19 +113,27 @@ function compareAmount(a: string, b: string, dir: SortDir) {
 function InvoiceDetailModal({
   invoiceId,
   listInvoice,
+  mailConfigured,
   onClose,
   onApprove,
   onIssue,
+  onSent,
 }: {
   invoiceId: string;
   listInvoice: Invoice;
+  mailConfigured: boolean;
   onClose: () => void;
   onApprove: (id: string) => void;
   onIssue: (id: string) => void;
+  onSent: () => void;
 }) {
   const [formData, setFormData] = useState<InvoiceFormData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [mailTo, setMailTo] = useState(listInvoice.company.contactEmail ?? "");
+  const [mailCc, setMailCc] = useState("");
+  const [sending, setSending] = useState(false);
+  const [mailMessage, setMailMessage] = useState("");
 
   useEffect(() => {
     setLoading(true);
@@ -130,6 +145,12 @@ function InvoiceDetailModal({
       )
       .finally(() => setLoading(false));
   }, [invoiceId, listInvoice.status, listInvoice.invoiceNumber]);
+
+  useEffect(() => {
+    setMailTo(listInvoice.company.contactEmail ?? "");
+    setMailCc("");
+    setMailMessage("");
+  }, [invoiceId, listInvoice.company.contactEmail]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -144,6 +165,42 @@ function InvoiceDetailModal({
   }, [onClose]);
 
   const title = formData?.billToName ?? listInvoice.company.nameKo;
+
+  const sendMail = async () => {
+    if (!mailTo.trim()) {
+      setMailMessage("수신 메일을 입력하세요.");
+      return;
+    }
+    setSending(true);
+    setMailMessage("");
+    try {
+      const res = await fetch(`/api/invoices/${invoiceId}/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ to: mailTo.trim(), cc: mailCc.trim() || undefined }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const apiError =
+          data && typeof data === "object" && "error" in data && typeof data.error === "string"
+            ? data.error
+            : null;
+        throw new Error(
+          apiError ??
+            (res.status === 404
+              ? "메일 발송 API가 서버에 없습니다. 배포 후 페이지를 새로고침하세요."
+              : `메일 발송 실패 (HTTP ${res.status})`)
+        );
+      }
+      setMailMessage(`${mailTo} 로 청구서를 발송했습니다.`);
+      onSent();
+    } catch (e) {
+      setMailMessage(e instanceof Error ? e.message : "메일 발송 실패");
+    } finally {
+      setSending(false);
+    }
+  };
 
   return (
     <div
@@ -217,15 +274,69 @@ function InvoiceDetailModal({
           >
             PDF
           </a>
-          <a
-            href={`/api/exports/excel?runId=${listInvoice.run.id}&type=invoices`}
-            className="btn-secondary"
-          >
-            Excel
-          </a>
           <button type="button" className="btn-secondary ml-auto" onClick={onClose}>
             닫기
           </button>
+        </div>
+        <div className="px-5 py-3 border-t border-navy-100 bg-navy-50/80 space-y-2">
+          {!mailConfigured ? (
+            <p className="text-xs text-navy-600">
+              메일 발송을 쓰려면 관리자가{" "}
+              <a href="/mail-settings" className="underline font-medium text-navy-900">
+                메일 설정
+              </a>
+              에서 SMTP 서버를 등록해야 합니다.
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-2 items-end">
+                <label className="text-xs text-navy-600 flex-1 min-w-[180px]">
+                  수신
+                  <input
+                    type="email"
+                    className="input mt-1 w-full text-sm"
+                    value={mailTo}
+                    onChange={(e) => setMailTo(e.target.value)}
+                    placeholder="법인 담당 메일"
+                  />
+                </label>
+                <label className="text-xs text-navy-600 flex-1 min-w-[160px]">
+                  참조 (선택)
+                  <input
+                    className="input mt-1 w-full text-sm"
+                    value={mailCc}
+                    onChange={(e) => setMailCc(e.target.value)}
+                    placeholder="참조 메일 (선택)"
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={sending}
+                  onClick={sendMail}
+                >
+                  {sending ? "발송 중..." : "메일 발송"}
+                </button>
+              </div>
+              {listInvoice.emailedAt && (
+                <p className="text-[11px] text-navy-500">
+                  최근 발송: {new Date(listInvoice.emailedAt).toLocaleString("ko-KR")}
+                  {listInvoice.emailedTo ? ` · ${listInvoice.emailedTo}` : ""}
+                </p>
+              )}
+              {mailMessage && (
+                <p
+                  className={`text-xs ${
+                    mailMessage.includes("실패") || mailMessage.includes("없습니다")
+                      ? "text-red-700"
+                      : "text-navy-700"
+                  }`}
+                >
+                  {mailMessage}
+                </p>
+              )}
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -237,6 +348,9 @@ export default function InvoicesPage() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [mailConfigured, setMailConfigured] = useState(false);
+  const [batchSending, setBatchSending] = useState(false);
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [search, setSearch] = useState("");
@@ -258,13 +372,20 @@ export default function InvoicesPage() {
     setLoading(true);
     fetch(`/api/invoices?projectId=${projectId}`, { credentials: "include" })
       .then((r) => r.json())
-      .then(setInvoices)
+      .then((data) => setInvoices(Array.isArray(data) ? data : []))
       .finally(() => setLoading(false));
   }, [projectId]);
 
   useEffect(() => {
     load();
   }, [load, projectRevision]);
+
+  useEffect(() => {
+    fetch("/api/mail-settings", { credentials: "include" })
+      .then((r) => r.json())
+      .then((data) => setMailConfigured(Boolean(data?.configured)))
+      .catch(() => setMailConfigured(false));
+  }, []);
 
   useEffect(() => {
     setSelectedId(null);
@@ -327,28 +448,54 @@ export default function InvoicesPage() {
   }, [filteredInvoices]);
 
   const generate = async () => {
-    if (!projectId) return;
-    const runs = await fetch(`/api/allocation-runs?projectId=${projectId}`, {
-      credentials: "include",
-    }).then((r) => r.json());
-    const finalRun = runs.find(
-      (r: { runType: string; status: string }) =>
-        r.runType === "FINAL" && ["EXECUTED", "APPROVED"].includes(r.status)
-    );
-    if (!finalRun) return alert("최종 배분 계산 및 절사·대사 확정 후 생성 가능합니다.");
-    const runDetail = await fetch(`/api/allocation-runs?runId=${finalRun.id}`, {
-      credentials: "include",
-    }).then((r) => r.json());
-    if (!runDetail.reconciliation) {
-      return alert("절사·대사를 먼저 확정하세요.");
+    if (!projectId || generating) return;
+    setGenerating(true);
+    try {
+      const runs = await fetch(`/api/allocation-runs?projectId=${projectId}`, {
+        credentials: "include",
+      }).then((r) => r.json());
+      const runList = Array.isArray(runs) ? runs : [];
+      const finalRun = runList.find(
+        (r: { runType: string; status: string }) =>
+          r.runType === "FINAL" && ["EXECUTED", "APPROVED"].includes(r.status)
+      );
+      if (!finalRun) {
+        alert("최종 배분 계산 및 절사·대사 확정 후 생성 가능합니다.");
+        return;
+      }
+      const runDetail = await fetch(`/api/allocation-runs?runId=${finalRun.id}`, {
+        credentials: "include",
+      }).then((r) => r.json());
+      if (!runDetail.reconciliation) {
+        alert("절사·대사를 먼저 확정하세요.");
+        return;
+      }
+      const res = await fetch("/api/invoices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ action: "generate", runId: finalRun.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(
+          (data as { error?: string }).error ?? "청구서 생성에 실패했습니다."
+        );
+        return;
+      }
+      const generated =
+        (data as { generated?: number }).generated ??
+        (Array.isArray(data) ? data.length : undefined);
+      const warnings = (data as { warnings?: string[] }).warnings ?? [];
+      if (warnings.length > 0) {
+        alert(
+          `청구서 ${generated ?? ""}건을 생성했습니다.\n\n주의:\n${warnings.join("\n")}`
+        );
+      }
+      load();
+    } finally {
+      setGenerating(false);
     }
-    await fetch("/api/invoices", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ action: "generate", runId: finalRun.id }),
-    });
-    load();
   };
 
   const approve = async (id: string) => {
@@ -369,6 +516,53 @@ export default function InvoicesPage() {
     load();
   };
 
+  const sendBatch = async () => {
+    if (!projectId || batchSending) return;
+    const withEmail = invoices.filter((inv) => inv.company.contactEmail);
+    if (withEmail.length === 0) {
+      alert("법인 이메일이 등록된 청구서가 없습니다. 법인 관리에서 이메일을 등록하세요.");
+      return;
+    }
+    if (
+      !confirm(
+        `이메일이 있는 ${withEmail.length}건을 발송할까요? 주소가 없는 법인은 건너뜁니다.`
+      )
+    ) {
+      return;
+    }
+    setBatchSending(true);
+    try {
+      const res = await fetch("/api/invoices/send-batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ projectId }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const apiError =
+          data && typeof data === "object" && "error" in data && typeof data.error === "string"
+            ? data.error
+            : null;
+        throw new Error(
+          apiError ??
+            (res.status === 404 || res.status === 405
+              ? "일괄 발송 API가 서버에 없습니다. 배포 후 페이지를 새로고침하세요."
+              : `일괄 발송 실패 (HTTP ${res.status})`)
+        );
+      }
+      alert(
+        `메일 발송 완료: ${data.sent ?? 0}건 성공` +
+          (data.failed ? `, ${data.failed}건 실패` : "")
+      );
+      load();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "일괄 발송 실패");
+    } finally {
+      setBatchSending(false);
+    }
+  };
+
   if (projectLoading) return <LoadingState />;
 
   return (
@@ -381,9 +575,24 @@ export default function InvoicesPage() {
           title="⑤ 청구서 작성"
           description="전체 청구서 목록 — 행을 클릭하면 팝업에서 상세·승인·발행"
           actions={
-            <button onClick={generate} className="btn-primary">
-              청구서 생성
-            </button>
+            <div className="flex gap-2">
+              {mailConfigured && (
+                <button
+                  onClick={sendBatch}
+                  className="btn-secondary"
+                  disabled={batchSending || generating}
+                >
+                  {batchSending ? "발송 중..." : "메일 일괄 발송"}
+                </button>
+              )}
+              <button
+                onClick={generate}
+                className="btn-primary"
+                disabled={generating}
+              >
+                {generating ? "생성 중..." : "청구서 생성"}
+              </button>
+            </div>
           }
         />
 
@@ -506,7 +715,14 @@ export default function InvoicesPage() {
                         )}
                         onClick={() => setSelectedId(inv.id)}
                       >
-                        <td className="font-medium">{inv.company.nameKo}</td>
+                        <td className="font-medium">
+                          {inv.company.nameKo}
+                          {inv.emailedAt && (
+                            <div className="text-[11px] font-normal text-green-700">
+                              메일 발송됨
+                            </div>
+                          )}
+                        </td>
                         <td className="font-mono text-xs">{inv.company.code}</td>
                         <td>{inv.invoiceType === "OVERSEAS" ? "해외" : "국내"}</td>
                         <td>
@@ -573,9 +789,11 @@ export default function InvoicesPage() {
           <InvoiceDetailModal
             invoiceId={selected.id}
             listInvoice={selected}
+            mailConfigured={mailConfigured}
             onClose={() => setSelectedId(null)}
             onApprove={approve}
             onIssue={issue}
+            onSent={load}
           />
         )}
       </ProjectRequired>

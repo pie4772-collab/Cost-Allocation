@@ -14,13 +14,14 @@ const {
 const markerDir = process.env.IMPORT_MARKER_DIR || "/app/user_data";
 const marker = path.join(markerDir, ".core-import-v3");
 
+const existingCompanies = await countPublic("companies");
+if (existingCompanies !== 0) {
+  writeImportLog({ step: "core", skipped: true, companies: existingCompanies });
+  console.log("import-local-data: companies already present, skip");
+  process.exit(0);
+}
+
 if (fs.existsSync(marker)) {
-  const companies = await countPublic("companies").catch(() => -1);
-  if (companies > 0) {
-    writeImportLog({ step: "core", skipped: true, companies });
-    console.log("import-local-data: marker present, skip");
-    process.exit(0);
-  }
   console.log("import-local-data: marker present but companies empty, re-import");
 }
 

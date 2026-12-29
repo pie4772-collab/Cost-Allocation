@@ -17,6 +17,7 @@ import {
   ScrollText,
   CalendarDays,
   Users,
+  Mail,
 } from "lucide-react";
 import { UserMenu } from "./user-menu";
 
@@ -31,6 +32,7 @@ const NAV_ITEMS = [
   { href: "/invoices", label: "⑤ 청구서", icon: FileText, needsProject: true },
   { href: "/companies", label: "법인 관리", icon: Building2, needsProject: false },
   { href: "/users", label: "사용자 관리", icon: Users, needsProject: false, adminOnly: true },
+  { href: "/mail-settings", label: "메일 설정", icon: Mail, needsProject: false, adminOnly: true },
   { href: "/audit-logs", label: "감사로그", icon: ScrollText, needsProject: false },
 ];
 

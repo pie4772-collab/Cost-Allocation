@@ -47,3 +47,5 @@ next-env.d.ts
 /aispace-upload.tar.gz
 /aispace-upload.zip
 /aispace-stage/
+/.font-cache/
+/.startup.log

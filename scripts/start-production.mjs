@@ -1,10 +1,12 @@
 import { spawn } from "child_process";
 import { randomBytes } from "crypto";
-import { existsSync, readdirSync, readFileSync } from "fs";
+import { existsSync } from "fs";
+import { createRequire } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(path.join(root, "package.json"));
 const nextBin = path.join(root, "node_modules", "next", "dist", "bin", "next");
 const prismaCli = path.join(root, "node_modules", "prisma", "build", "index.js");
 const port = process.env.PORT || "3000";
@@ -23,38 +25,75 @@ function resolveDatabaseUrl() {
 }
 
 process.env.CI = "true";
+process.env.NODE_ENV = "production";
+process.env.NEXT_TELEMETRY_DISABLED = "1";
 process.env.DATABASE_URL = resolveDatabaseUrl();
 if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 16) {
   process.env.SESSION_SECRET = randomBytes(32).toString("base64");
 }
 
-function run(bin, args) {
+function run(bin, args, timeoutMs = 0) {
   return new Promise((resolve, reject) => {
-    const chunks = [];
     const child = spawn(process.execPath, [bin, ...args], {
       cwd: root,
       env: process.env,
+      stdio: "inherit",
     });
-    child.stdout.on("data", (d) => {
-      chunks.push(d);
-      process.stdout.write(d);
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          child.kill("SIGKILL");
+          reject(new Error(`${path.basename(bin)} timed out after ${timeoutMs}ms`));
+        }, timeoutMs)
+      : null;
+    child.on("error", (err) => {
+      if (timer) clearTimeout(timer);
+      reject(err);
     });
-    child.stderr.on("data", (d) => {
-      chunks.push(d);
-      process.stderr.write(d);
-    });
-    child.on("error", reject);
     child.on("exit", (code) => {
-      const out = Buffer.concat(chunks).toString("utf8").replace(/\s+/g, " ").slice(-400);
-      if (code === 0) resolve(out);
-      else reject(new Error(out || `${path.basename(bin)} exited ${code}`));
+      if (timer) clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`${path.basename(bin)} exited ${code}`));
     });
   });
 }
 
+async function ensureAdditiveColumns() {
+  const { Client } = require("pg");
+  const client = new Client({
+    connectionString: process.env.DATABASE_URL,
+    connectionTimeoutMillis: 15000,
+  });
+  await client.connect();
+  try {
+    await client.query(`
+      ALTER TABLE companies
+        ADD COLUMN IF NOT EXISTS contact_name TEXT,
+        ADD COLUMN IF NOT EXISTS contact_title TEXT
+    `);
+    await client.query(`
+      ALTER TABLE invoices
+        ADD COLUMN IF NOT EXISTS emailed_at TIMESTAMP(3),
+        ADD COLUMN IF NOT EXISTS emailed_to TEXT
+    `);
+  } finally {
+    await client.end();
+  }
+}
+
 if (existsSync(prismaCli)) {
   console.log("startup: applying database schema");
-  await run(prismaCli, ["db", "push", "--skip-generate", "--accept-data-loss"]);
+  try {
+    await run(prismaCli, ["db", "push", "--skip-generate"], 120000);
+  } catch (err) {
+    console.error("startup: prisma db push failed", err?.message || err);
+  }
+}
+
+try {
+  await ensureAdditiveColumns();
+  console.log("startup: additive columns checked");
+} catch (err) {
+  console.error("startup: additive column check failed", err?.message || err);
 }
 
 if (!existsSync(nextBin)) {
@@ -62,77 +101,19 @@ if (!existsSync(nextBin)) {
   process.exit(1);
 }
 
-const importScript = path.join(root, "scripts", "import-local-data.mjs");
-const importMarker = path.join(
-  process.env.IMPORT_MARKER_DIR || "/app/user_data",
-  ".core-import-v3"
-);
-const chunkScript = path.join(root, "scripts", "import-chunks.mjs");
-const scriptsDir = path.join(root, "scripts");
-const chunkFileCount = existsSync(scriptsDir)
-  ? readdirSync(scriptsDir).filter((name) => /^import-chunk-\d+\.mjs$/.test(name))
-      .length
-  : 0;
-
-process.env.IMPORT_DUMP_FOUND = existsSync(importScript) ? "1" : "0";
-process.env.IMPORT_DUMP_NAME = "embedded-core";
-process.env.IMPORT_STATE = `chunkFiles=${chunkFileCount}`;
-console.log(
-  "startup: import script",
-  existsSync(importScript) ? "present" : "MISSING",
-  "marker",
-  existsSync(importMarker) ? "present" : "absent",
-  "chunkFiles",
-  chunkFileCount
-);
-
-if (process.env.IMPORT_LOCAL_DATA === "true") {
-  if (!existsSync(importScript)) {
-    console.error("startup: import script missing at", importScript);
-    process.env.IMPORT_STATE += ";core=missing-script";
-  } else {
-    console.log("startup: importing core settlement data before next start");
-    try {
-      await run(importScript, []);
-      console.log("startup: core import complete");
-      process.env.IMPORT_STATE += ";core=ok";
-    } catch (err) {
-      console.error("startup: core import failed", err);
-      process.env.IMPORT_STATE += `;core=fail:${String(err?.message || err).slice(0, 180)}`;
-    }
-  }
-}
-
-process.env.IMPORT_MARKER_FOUND = existsSync(importMarker) ? "1" : "0";
-try {
-  const logPath = path.join(
-    process.env.IMPORT_MARKER_DIR || "/app/user_data",
-    "import-last.json"
-  );
-  if (existsSync(logPath)) {
-    process.env.IMPORT_STATE += ";" + readFileSync(logPath, "utf8").slice(0, 300);
-  }
-} catch {
-  // ignore
+if (!existsSync(path.join(root, ".next", "BUILD_ID"))) {
+  console.error("startup: .next build is missing");
+  process.exit(1);
 }
 
 const child = spawn(
   process.execPath,
-  [nextBin, "start", "--hostname", "0.0.0.0", "--port", port],
+  ["--max-old-space-size=256", nextBin, "start", "--hostname", "0.0.0.0", "--port", port],
   { cwd: root, stdio: "inherit", env: process.env }
 );
 
-if (
-  process.env.IMPORT_LOCAL_DATA === "true" &&
-  existsSync(chunkScript) &&
-  existsSync(importMarker)
-) {
-  console.log("startup: importing remaining settlement chunks in background");
-  run(chunkScript, [])
-    .then(() => console.log("startup: chunk import complete"))
-    .catch((err) => console.error("startup: chunk import failed", err));
-}
-
-process.exit(await new Promise((resolve) => {
-  child.on("exit", (code) => resolve(code ?? 1));
-}));
+process.exit(
+  await new Promise((resolve) => {
+    child.on("exit", (code) => resolve(code ?? 1));
+  })
+);

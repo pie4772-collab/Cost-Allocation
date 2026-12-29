@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+const optionalText = z
+  .string()
+  .trim()
+  .max(100)
+  .nullish()
+  .transform((value) => (value === undefined ? undefined : value || null));
+
 export const companySchema = z.object({
   code: z.string().min(1).max(20),
   nameKo: z.string().min(1),
@@ -7,6 +14,8 @@ export const companySchema = z.object({
   companyType: z.enum(["DOMESTIC", "OVERSEAS"]),
   billingLanguage: z.enum(["KO", "EN"]).default("KO"),
   currency: z.enum(["KRW", "USD", "EUR", "JPY", "CNY"]).default("KRW"),
+  contactName: optionalText,
+  contactTitle: optionalText,
   contactEmail: z.string().email().optional().or(z.literal("")),
   contactPhone: z.string().optional(),
   sortOrder: z.number().int().default(0),
@@ -90,6 +99,18 @@ export const projectSchema = z.object({
   periodId: z.string().optional(),
   name: z.string().min(1),
   notes: z.string().optional(),
+});
+
+export const projectRollbackSchema = z.object({
+  targetStep: z.union([
+    z.literal(1),
+    z.literal(2),
+    z.literal(3),
+    z.literal(4),
+    z.literal(5),
+  ]),
+  allowIssued: z.boolean().optional(),
+  reason: z.string().max(500).optional(),
 });
 
 const roleNameSchema = z.enum([

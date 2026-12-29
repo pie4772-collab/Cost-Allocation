@@ -104,6 +104,8 @@ model Company {
   companyType     CompanyType     @map("company_type")
   billingLanguage BillingLanguage @default(KO) @map("billing_language")
   currency        Currency        @default(KRW)
+  contactName     String?         @map("contact_name")
+  contactTitle    String?         @map("contact_title")
   contactEmail    String?         @map("contact_email")
   contactPhone    String?         @map("contact_phone")
   isActive        Boolean         @default(true) @map("is_active")
@@ -399,6 +401,8 @@ model Invoice {
   totalAmount   BigInt        @map("total_amount")
   billingAddress Json?        @map("billing_address")
   notes         String?
+  emailedAt     DateTime?     @map("emailed_at")
+  emailedTo     String?       @map("emailed_to")
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")
 

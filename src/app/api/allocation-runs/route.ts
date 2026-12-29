@@ -91,7 +91,6 @@ export async function GET(request: NextRequest) {
       where: projectId ? { projectId } : undefined,
       orderBy: { createdAt: "desc" },
       include: { rateVersion: true },
-      take: projectId ? 10 : undefined,
     });
     return jsonOk(serializeBigInt(runs));
   } catch (error) {
